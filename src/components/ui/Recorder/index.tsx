@@ -1,3 +1,4 @@
+import { useTapOrHold } from "@/components/hooks/TapOrHold";
 import { useVoiceRecorder } from '@/components/hooks/VoiceRecorder';
 import useVoice from '@/lib/tanstack/Voice/useRecord';
 import useStatusTaskVoice from '@/lib/tanstack/Voice/useTaskStatus';
@@ -38,14 +39,8 @@ export default function RecorderButton({
     const recorderResponse = taskStatusData?.data?.result;
 
     const blobQueue = useRef<{ id: string; blob: Blob }[]>([]);
-    const lockModeRef = useRef(false);
-    const pendingLockRef = useRef(false);
-    const pressStartRef = useRef(0);
-    const CLICK_THRESHOLD_MS = 250;
     const searchParams = useSearchParams();
     const id = searchParams.get("id") || "";
-
-    const [isLocked, setIsLocked] = useState(false);
 
     const { startRecording, stopRecording } = useVoiceRecorder();
 
@@ -89,33 +84,27 @@ export default function RecorderButton({
         }
     }, [isBusy]);
 
-    const handleStartRecording = async (e: React.SyntheticEvent) => {
-        e.preventDefault();
+    const begin = async () => {
         try {
             const mediaStream = await startRecording();
+            if (!mediaStream) return false;
             setStream(mediaStream);
             setIsRecording(true);
-            if (pendingLockRef.current) {
-                lockModeRef.current = true;
-                pendingLockRef.current = false;
-                setIsLocked(true);
-            }
+            return true;
         } catch (error) {
             console.error("Error starting recording:", error);
             toast.error("Error starting recording");
+            return false;
         }
     };
 
-    const finishRecording = async () => {
+    const finishRecording = async (send: boolean) => {
         try {
             const audioBlob = await stopRecording();
             setStream(null);
 
-            if (!audioBlob || audioBlob.size < 10000) {
+            if (!send || !audioBlob || audioBlob.size < 1500) {
                 setIsRecording(false);
-                lockModeRef.current = false;
-                pendingLockRef.current = false;
-                setIsLocked(false);
                 return;
             }
 
@@ -131,59 +120,11 @@ export default function RecorderButton({
             toast.error("Error stopping recording");
         } finally {
             setIsRecording(false);
-            lockModeRef.current = false;
-            pendingLockRef.current = false;
-            setIsLocked(false);
         }
     };
 
-    const handleEndRecording = async (e: React.SyntheticEvent) => {
-        e.preventDefault();
-        await finishRecording();
-    };
-
-    const handleWhatsappPointerDown = async (e: React.PointerEvent) => {
-        e.preventDefault();
-        (e.currentTarget as HTMLElement).setPointerCapture?.(e.pointerId);
-
-        if (isRecording && lockModeRef.current) {
-            await finishRecording();
-            return;
-        }
-
-        pressStartRef.current = Date.now();
-
-        if (!isRecording) {
-            await handleStartRecording(e);
-        }
-    };
-
-    const handleWhatsappPointerUp = async (e: React.PointerEvent) => {
-        e.preventDefault();
-        const elapsed = Date.now() - pressStartRef.current;
-
-        if (!isRecording) {
-            if (elapsed < CLICK_THRESHOLD_MS) {
-                pendingLockRef.current = true;
-            }
-            return;
-        }
-
-        if (lockModeRef.current) return;
-
-        if (elapsed < CLICK_THRESHOLD_MS) {
-            lockModeRef.current = true;
-            setIsLocked(true);
-            return;
-        }
-
-        await finishRecording();
-    };
-
-    const handleWhatsappPointerLeave = async () => {
-        if (!isRecording || lockModeRef.current) return;
-        await finishRecording();
-    };
+    const { held, bind } = useTapOrHold({ recording: isRecording, start: begin, finish: finishRecording });
+    const hint = !isRecording ? "Tap or hold to record" : held ? "Release to send" : "Tap to send";
 
     useEffect(() => {
         if (methods.isSuccess && status === "completed") {
@@ -225,32 +166,19 @@ export default function RecorderButton({
         }
     }, [status, methods.isSuccess]);
 
-    const isWhatsapp = variant === "whatsapp";
-    const isLockedRecording = isWhatsapp && isRecording && isLocked;
 
     return (
         <div className={`${className}`}>
             <button
-                {...(isWhatsapp
-                    ? {
-                        onPointerDown: handleWhatsappPointerDown,
-                        onPointerUp: handleWhatsappPointerUp,
-                        onPointerLeave: handleWhatsappPointerLeave,
-                    }
-                    : {
-                        onMouseDown: handleStartRecording,
-                        onMouseUp: handleEndRecording,
-                        onMouseLeave: handleEndRecording,
-                        onTouchStart: handleStartRecording,
-                        onTouchEnd: handleEndRecording,
-                    })}
+                {...bind}
                 type='button'
                 className={
                     variant === "whatsapp"
                         ? `group hover:cursor-pointer flex items-center justify-center w-11 h-11 rounded-full shrink-0 transition-all relative ${isRecording ? "bg-primary-gold text-white scale-105 shadow-md" : "bg-dark-navy text-white hover:bg-primary-gold"}`
                         : `group hover:cursor-pointer rounded-xl p-3 text-dark-navy bg-cream-bg border border-primary-gold/20 relative transition-all ${isRecording && "scale-110 bg-primary-gold! text-white! rounded-full shadow-lg"} z-20`
                 }
-                title={isLockedRecording ? "Tap to send" : isRecording ? "Release to send" : "Tap to record · Hold to send"}
+                title={hint}
+                aria-label={hint}
             >
                 <FaMicrophoneAlt size={variant === "whatsapp" ? 18 : 20} />
                 {
@@ -261,7 +189,7 @@ export default function RecorderButton({
                         lg:left-[50%] lg:translate-x-[-50%] lg:-top-8 text-xs text-nowrap
                         text-white bg-dark-navy px-2 py-1 rounded-md
                     `}>
-                        Hold To Record
+                        Tap or hold to record
                         <div className={`
                             transition-all duration-200 ease-in-out transform opacity-0 scale-95 group-hover:opacity-100 group-hover:scale-100
                             w-0 border-[6px] border-transparent

@@ -1,40 +1,113 @@
-import { useRef, useState } from "react";
+import { useCallback, useEffect, useRef } from "react";
+
+function pickMimeType(): string | undefined {
+  if (typeof MediaRecorder === "undefined") return undefined;
+  const candidates = [
+    "audio/webm;codecs=opus",
+    "audio/webm",
+    "audio/mp4",
+    "audio/aac",
+  ];
+  return candidates.find((type) => MediaRecorder.isTypeSupported(type));
+}
+
+function stopTracks(stream: MediaStream | null | undefined) {
+  stream?.getTracks().forEach((track) => {
+    try {
+      track.stop();
+    } catch {
+      /* already ended */
+    }
+  });
+}
 
 export function useVoiceRecorder() {
   const mediaRecorderRef = useRef<MediaRecorder | null>(null);
   const chunksRef = useRef<Blob[]>([]);
   const streamRef = useRef<MediaStream | null>(null);
+  const generationRef = useRef(0);
+  const holdingRef = useRef(false);
 
-  const startRecording = async () => {
-    streamRef.current = await navigator.mediaDevices.getUserMedia({ audio: true });
+  const release = useCallback(() => {
+    try {
+      const recorder = mediaRecorderRef.current;
+      if (recorder && recorder.state !== "inactive") {
+        recorder.stop();
+      }
+    } catch {
+      /* ignore */
+    }
+    mediaRecorderRef.current = null;
+    stopTracks(streamRef.current);
+    streamRef.current = null;
+    chunksRef.current = [];
+  }, []);
 
-    const recorder = new MediaRecorder(streamRef.current, {
-      mimeType: "audio/webm",
+  const startRecording = useCallback(async (): Promise<MediaStream | null> => {
+    const gen = ++generationRef.current;
+    holdingRef.current = true;
+
+    const stream = await navigator.mediaDevices.getUserMedia({
+      audio: { echoCancellation: true, noiseSuppression: true },
     });
 
+    if (!holdingRef.current || gen !== generationRef.current) {
+      stopTracks(stream);
+      return null;
+    }
+
+    streamRef.current = stream;
     chunksRef.current = [];
-    recorder.ondataavailable = e => chunksRef.current.push(e.data);
 
-    recorder.start();
+    const mimeType = pickMimeType();
+    const recorder = mimeType
+      ? new MediaRecorder(stream, { mimeType })
+      : new MediaRecorder(stream);
+
+    recorder.ondataavailable = (event) => {
+      if (event.data.size > 0) chunksRef.current.push(event.data);
+    };
+    recorder.start(200);
     mediaRecorderRef.current = recorder;
-    
-    return streamRef.current; // Return the stream
-  };
+    return stream;
+  }, []);
 
-  const stopRecording = async (): Promise<Blob | null> => {
-    return new Promise(resolve => {
-      if (!mediaRecorderRef.current) return resolve(null);
+  const stopRecording = useCallback(async (): Promise<Blob | null> => {
+    holdingRef.current = false;
+    generationRef.current += 1;
 
-      mediaRecorderRef.current.onstop = () => {
-        const blob = new Blob(chunksRef.current, { type: "audio/webm" });
-        streamRef.current?.getTracks().forEach(t => t.stop());
+    const recorder = mediaRecorderRef.current;
+    if (!recorder || recorder.state === "inactive") {
+      release();
+      return null;
+    }
+
+    return new Promise((resolve) => {
+      recorder.onstop = () => {
+        const blob = new Blob(chunksRef.current, {
+          type: recorder.mimeType || "audio/webm",
+        });
+        mediaRecorderRef.current = null;
+        stopTracks(streamRef.current);
         streamRef.current = null;
+        chunksRef.current = [];
         resolve(blob);
       };
-
-      mediaRecorderRef.current.stop();
+      try {
+        recorder.requestData?.();
+        recorder.stop();
+      } catch {
+        release();
+        resolve(null);
+      }
     });
-  };
+  }, [release]);
+
+  useEffect(() => () => {
+    holdingRef.current = false;
+    generationRef.current += 1;
+    release();
+  }, [release]);
 
   return { startRecording, stopRecording };
 }
